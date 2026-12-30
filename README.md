@@ -1,13 +1,15 @@
 # ⚡ QuickShare
 
 **Share text, files and locations in seconds — one short link, a QR code, an expiry and (optionally) a group.**
+**See who's around you with public locations on the 🧭 [People nearby](#-people-nearby) page.**
 
 A tiny, single-file Flask app that implements every sharing mechanism end-to-end: short codes, QR generation,
-expiring links with automatic cleanup, share groups, view counters, embedded maps and a full JSON API.
+expiring links with automatic cleanup, share groups, view counters, embedded maps, nearby-people discovery
+and a full JSON API.
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Flask](https://img.shields.io/badge/flask-3.x-green)
-![Tests](https://img.shields.io/badge/tests-16%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-25%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-yellow)
 
 ---
@@ -32,10 +34,12 @@ expiring links with automatic cleanup, share groups, view counters, embedded map
 | **Text shares** | `POST /api/shares` | Stored in SQLite, rendered fully escaped on `/s/<code>` (XSS-safe) |
 | **File shares** | multipart `POST /api/shares` | 16 MB cap (`MAX_CONTENT_LENGTH`), `secure_filename`, stored as `<code>_<name>`, streamed back via `send_from_directory` |
 | **Location shares** | `kind: "location"` | Latitude/longitude validated (−90…90 / −180…180), rendered on an **OpenStreetMap embed** (no API key needed) + Google Maps deep link |
+| **Public / private locations** | `visibility` field | Every location share is `public` (listed on the Nearby page) or `private` (link-only, never listed). Private is the default |
+| **People nearby** | `/nearby`, `/api/nearby` | All *public* location shares within 1–50 km of you, sorted by haversine distance — with an optional display name (`person`) |
 | **Browser geolocation** | `static/app.js` | One-tap “Use my current location” fills lat/lng via `navigator.geolocation` |
 | **QR codes** | `GET /qr/<code>.png` | Generated on the fly with `qrcode` — works for both shares **and** groups |
 | **Groups** | `/api/groups`, `/g/<code>` | Create a group → get a code → attach any share via `group_code` → group page lists everything |
-| **Expiring links** | `expiry` field + `purge_expired()` | 1 hour / 1 day / 1 week / never. Expired shares **and their uploaded files** are deleted automatically on every request |
+| **Expiring links** | `expiry` field + `purge_expired()` | 1 hour / 1 day / 1 week — **no “never” option**: every share expires (max 1 week), and unknown expiry values are rejected. Expired shares **and their uploaded files** are deleted automatically on every request |
 | **View counter** | `GET /s/<code>` | Incremented on every page visit, shown with share metadata |
 | **JSON API** | `/api/*` | Everything the UI does is scriptable with `curl` |
 
@@ -65,6 +69,25 @@ curl -s -X POST http://localhost:5000/api/shares \
      -d '{"kind":"location","lat":12.9716,"lng":77.5946,"place":"Bangalore"}'
 ```
 
+### Create a share — location, discoverable in Nearby
+```bash
+curl -s -X POST http://localhost:5000/api/shares \
+     -H 'Content-Type: application/json' \
+     -d '{"kind":"location","lat":12.9716,"lng":77.5946,"place":"Cubbon Park",
+          "person":"Akash","visibility":"public","expiry":"1h"}'
+```
+
+`visibility` is `private` (default — link-only, never listed) or `public` (listed on the Nearby page until the share expires). `person` is an optional display name shown to people nearby.
+
+### 🧭 People nearby
+```bash
+# everyone sharing a public location within 5 km of a point, nearest first
+curl -s "http://localhost:5000/api/nearby?lat=12.9716&lng=77.5946&radius_km=5"
+# → [{ "code": "…", "person": "Akash", "place": "Cubbon Park", "distance_km": 0.42, … }]
+```
+
+The `/nearby` page wraps the same call with geolocation + a radius picker. Private location shares are never listed — they open only through their own link.
+
 ### Create a share — file
 ```bash
 curl -s -X POST http://localhost:5000/api/shares -F file=@report.pdf -F expiry=1w
@@ -83,6 +106,8 @@ curl -s http://localhost:5000/api/shares?group=<code>  # shares filtered by grou
 | `GET` | `/api/shares` | 50 most recent shares |
 | `GET` | `/api/shares/<code>` | one share (JSON) |
 | `DELETE` | `/api/shares/<code>` | delete share + its file |
+| `GET` | `/api/nearby?lat&lng&radius_km` | public location shares near a point, sorted by distance |
+| `GET` | `/nearby` | People-nearby search page (HTML) |
 | `GET` | `/s/<code>` | share page (HTML) |
 | `GET` | `/s/<code>/download` | file download |
 | `GET` | `/g/<code>` | group page (HTML) |
@@ -112,12 +137,13 @@ quickshare/
 ├── templates/
 │   ├── base.html
 │   ├── index.html       # tabs: text / file / location
+│   ├── nearby.html      # 🧭 people-nearby search page
 │   ├── share.html       # text · file · map views
 │   ├── group.html
 │   └── 404.html
 ├── static/
 │   ├── style.css
-│   └── app.js           # tabs, geolocation, groups, recents
+│   └── app.js           # tabs, geolocation, groups, recents, nearby
 └── screenshots/         # captured UI screenshots
 ```
 
@@ -129,12 +155,13 @@ pytest -q
 ```
 
 ```
-................                                                         [100%]
-16 passed in 0.52s
+.........................                                                 [100%]
+25 passed in 0.77s
 ```
 
 Covers: text round-trips, location validation, QR output, group flows, file upload/download,
-expired-link cleanup, deletion and the recent-shares listing.
+expired-link cleanup, deletion, the recent-shares listing, nearby public/private filtering and
+radius limits, and rejection of the removed “never”/unknown expiry values.
 
 ## 📸 Regenerating the screenshots
 
@@ -149,6 +176,16 @@ python scripts/screenshot.py     # writes screenshots/*.png
 * This is a **demo project**: share codes are capability tokens — anyone with the code can open the share.
   Add authentication and rate limiting before running it publicly.
 * Expired shares are purged lazily (on the next request after expiry) together with their uploaded files.
+* There is **no unlimited lifetime**: every new share expires (1 hour / 1 day / 1 week). Databases created
+  before this change keep their old permanent rows, but no new ones can be created.
+* Nearby privacy: only *public* location shares are ever listed on `/nearby`; the default is private,
+  and a public share stops being listed the moment it expires.
+
+## 👨‍💻 Developed by
+
+Built by **Akash Kushwaha** ([@akashkushwaha921](https://github.com/akashkushwaha921)) & **Gopal**.
+
+Contributions are welcome — open an issue or a pull request.
 
 ## 📄 License
 

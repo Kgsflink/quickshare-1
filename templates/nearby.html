@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}People nearby{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <h1>People nearby</h1>
+  <p class="tagline">Everyone who shared a <b>public</b> location close to you — sorted by distance.</p>
+</section>
+
+<section class="panel">
+  <div class="row">
+    <input id="nb-lat" type="number" step="any" min="-90" max="90" placeholder="Your latitude −90 … 90">
+    <input id="nb-lng" type="number" step="any" min="-180" max="180" placeholder="Your longitude −180 … 180">
+  </div>
+  <button type="button" id="nb-geo" class="ghost">📍 Use my current location</button>
+  <p id="nb-geo-status" class="muted small"></p>
+  <div class="row">
+    <select id="nb-radius">
+      <option value="1">Within 1 km</option>
+      <option value="5" selected>Within 5 km</option>
+      <option value="10">Within 10 km</option>
+      <option value="25">Within 25 km</option>
+      <option value="50">Within 50 km</option>
+    </select>
+    <button type="button" id="nb-find" class="primary narrow">🔍 Find nearby people</button>
+  </div>
+  <p class="muted small">Only <b>public</b> location shares appear here. Private shares open with
+    their link alone and are never listed — that is the whole point. 😉</p>
+</section>
+
+<section class="panel hidden" id="nb-results">
+  <h2 id="nb-summary">🧭 Nearby people</h2>
+  <ul id="nb-list" class="recent"></ul>
+  <p class="muted small" id="nb-empty" style="display:none">
+    Nobody is sharing a public location near you yet.
+  </p>
+</section>
+
+<section class="panel">
+  <h2>🌍 Want to appear here?</h2>
+  <p class="muted small">Create a location share from the home page, put your name on it and pick
+    <b>Public — listed in Nearby</b>. It stays listed only until the share expires.</p>
+  <a class="ghost" href="/">← Create a share</a>
+</section>
+{% endblock %}

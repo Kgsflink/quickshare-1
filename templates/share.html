@@ -31,6 +31,14 @@
   {% else %}
     <p class="place-line">📍 <b>{{ share.place or 'Shared location' }}</b> ·
       <code>{{ '%.5f'|format(share.lat) }}, {{ '%.5f'|format(share.lng) }}</code></p>
+    <p class="muted small person-line">
+      {% if share.person %}Shared by <b>{{ share.person }}</b> · {% endif %}
+      {% if share.visibility == 'public' %}
+        <span class="badge public">🌍 public — listed in Nearby</span>
+      {% else %}
+        <span class="badge private">🔒 private — link only</span>
+      {% endif %}
+    </p>
     <div class="map-wrap">
       <iframe title="Map of the shared location" src="{{ osm_embed }}" loading="lazy"></iframe>
     </div>

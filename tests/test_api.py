@@ -97,6 +97,63 @@ def test_location_validation(client):
     assert client.post("/api/shares", json={"kind": "location", "lat": "abc", "lng": 0}).status_code == 400
 
 
+def _loc(client, lat, lng, **kw):
+    payload = {"kind": "location", "lat": lat, "lng": lng, **kw}
+    return client.post("/api/shares", json=payload)
+
+
+# ---------------------------------------------------------------- nearby people
+def test_nearby_lists_public_locations_only(client):
+    # public share with a person name, private share nearby, and a text share
+    _loc(client, 12.9716, 77.5946, visibility="public", person="Akash", place="Cubbon Park")
+    _loc(client, 12.9721, 77.5941, visibility="private", person="Gopal")
+    _text(client, content="not a location")
+
+    r = client.get("/api/nearby?lat=12.9716&lng=77.5946&radius_km=5")
+    assert r.status_code == 200
+    items = r.get_json()
+    assert len(items) == 1
+    it = items[0]
+    assert it["person"] == "Akash"
+    assert it["visibility"] == "public"
+    assert it["place"] == "Cubbon Park"
+    assert it["distance_km"] == 0.0
+    assert it["url"].endswith(f"/s/{it['code']}")
+
+
+def test_nearby_radius_filters_far_people(client):
+    # 0.1° of latitude ≈ 11.1 km north of the query point
+    _loc(client, 0.1, 0.0, visibility="public", person="Far Away")
+    assert client.get("/api/nearby?lat=0&lng=0&radius_km=5").get_json() == []
+    items = client.get("/api/nearby?lat=0&lng=0&radius_km=25").get_json()
+    assert len(items) == 1
+    assert 10 <= items[0]["distance_km"] <= 12
+    assert items[0]["person"] == "Far Away"
+
+
+def test_nearby_rejects_bad_params(client):
+    assert client.get("/api/nearby").status_code == 400
+    assert client.get("/api/nearby?lat=999&lng=0").status_code == 400
+    assert client.get("/api/nearby?lat=0&lng=0&radius_km=100").status_code == 400
+    assert client.get("/api/nearby?lat=0&lng=0&radius_km=abc").status_code == 400
+
+
+def test_nearby_page_renders(client):
+    r = client.get("/nearby")
+    assert r.status_code == 200
+    assert b"nearby" in r.data
+
+
+def test_visibility_defaults_to_private(client):
+    body = _loc(client, -33.8688, 151.2093, place="Sydney").get_json()
+    assert body["visibility"] == "private"
+    assert body["person"] is None
+
+
+def test_invalid_visibility_rejected(client):
+    assert _loc(client, 12.9716, 77.5946, visibility="friends").status_code == 400
+
+
 # ---------------------------------------------------------------- groups
 def test_group_flow(client):
     g = client.post("/api/groups", json={"name": "Trip to Goa"}).get_json()
@@ -142,8 +199,30 @@ def test_file_share_roundtrip(client):
 
 
 def test_file_share_requires_file(client):
-    r = client.post("/api/shares", data={"expiry": "never"}, content_type="multipart/form-data")
+    r = client.post("/api/shares", data={"expiry": "1d"}, content_type="multipart/form-data")
     assert r.status_code == 400
+
+
+# ---------------------------------------------------------------- expiry is bounded
+def test_never_expiry_is_rejected(client):
+    # the "unlimited timeout" option is gone — every share must expire
+    assert _text(client, expiry="never").status_code == 400
+    r = client.post(
+        "/api/shares",
+        data={"expiry": "never", "file": (io.BytesIO(b"x"), "f.txt")},
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 400
+
+
+def test_unknown_expiry_rejected_instead_of_silent_forever(client):
+    # regression guard: junk expiry values used to silently become "never"
+    assert _text(client, expiry="2h").status_code == 400
+
+
+def test_share_gets_default_expiry(client):
+    body = _text(client).get_json()
+    assert body["expires_at"]  # omitted expiry now means 1 day, not "never"
 
 
 # ---------------------------------------------------------------- expiry

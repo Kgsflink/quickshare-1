@@ -5,9 +5,10 @@ A single-file Flask application that demonstrates every sharing mechanism:
 * Text shares      — paste text, get a short link (/s/<code>)
 * File shares      — upload a file (up to 16 MB), get a download link
 * Location shares  — share coordinates, view them on an embedded map
+* Nearby people    — public location shares are discoverable by distance (/nearby)
 * QR codes         — every link gets a scannable QR code (/qr/<code>.png)
 * Groups           — bundle shares under a group code (/g/<code>)
-* Expiring links   — 1 hour / 1 day / 1 week / never, with automatic cleanup
+* Expiring links   — 1 hour / 1 day / 1 week (no "never" — every share expires)
 * View counters    — every visit to a share page is counted
 * JSON API         — everything the UI does is also available via /api/*
 
@@ -24,6 +25,7 @@ import secrets
 import sqlite3
 import string
 from datetime import datetime, timedelta, timezone
+from math import atan2, cos, radians, sin, sqrt
 
 import qrcode
 from flask import (
@@ -50,8 +52,19 @@ MAX_FILE_SIZE = 16 * 1024 * 1024  # 16 MB
 ALPHABET = string.ascii_uppercase + string.digits  # uppercase only: easy to read aloud
 CODE_LENGTH = 6
 
-# expiry option -> lifetime in hours (None = never expires)
-EXPIRY_CHOICES: dict[str, int | None] = {"1h": 1, "1d": 24, "1w": 168, "never": None}
+# expiry option -> lifetime in hours.
+# There is deliberately no "never": every share must expire (max 1 week).
+EXPIRY_CHOICES: dict[str, int] = {"1h": 1, "1d": 24, "1w": 168}
+DEFAULT_EXPIRY = "1d"
+
+# location shares can be discovered by nearby people ("public") or stay
+# link-only ("private"). Private is the safe default.
+VISIBILITY_CHOICES = ("public", "private")
+DEFAULT_VISIBILITY = "private"
+
+# Nearby discovery: search radius bounds, in kilometres.
+NEARBY_DEFAULT_RADIUS_KM = 5.0
+NEARBY_MAX_RADIUS_KM = 50.0
 
 KIND_TITLES = {"text": "Text share", "file": "File share", "location": "Location share"}
 
@@ -82,6 +95,8 @@ CREATE TABLE IF NOT EXISTS shares (
     lat        REAL,
     lng        REAL,
     place      TEXT,
+    person     TEXT,
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'private')),
     group_code TEXT REFERENCES groups(code) ON DELETE CASCADE,
     views      INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT,
@@ -96,8 +111,19 @@ def init_db() -> None:
     os.makedirs(UPLOAD_DIR, exist_ok=True)
     db = sqlite3.connect(DB_PATH, timeout=10)
     db.executescript(SCHEMA)
+    _migrate(db)
     db.commit()
     db.close()
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    """Idempotent column upgrades for databases created before a feature shipped."""
+    cols = {row[1] for row in db.execute("PRAGMA table_info(shares)")}
+    if "person" not in cols:
+        db.execute("ALTER TABLE shares ADD COLUMN person TEXT")
+    if "visibility" not in cols:
+        db.execute("ALTER TABLE shares ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private'")
+    db.commit()
 
 
 def get_db() -> sqlite3.Connection:
@@ -123,11 +149,16 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _expiry_to_timestamp(choice: str | None) -> str | None:
-    """Turn '1h' / '1d' / '1w' / 'never' into an absolute UTC timestamp."""
-    hours = EXPIRY_CHOICES.get((choice or "never").lower())
+def _expiry_to_timestamp(choice: str | None) -> str:
+    """Turn '1h' / '1d' / '1w' into an absolute UTC timestamp.
+
+    There is no "never" any more — every share expires. Unknown values are
+    rejected loudly instead of silently becoming a permanent share.
+    """
+    key = (choice or DEFAULT_EXPIRY).strip().lower()
+    hours = EXPIRY_CHOICES.get(key)
     if hours is None:
-        return None
+        raise ValueError(f"expiry must be one of: {', '.join(EXPIRY_CHOICES)}")
     return (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(timespec="seconds")
 
 
@@ -150,6 +181,14 @@ def _parse_coord(value, lo: float, hi: float) -> float | None:
     if not (lo <= v <= hi):
         return None
     return round(v, 6)
+
+
+def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Great-circle distance between two points on Earth, in kilometres."""
+    phi1, phi2 = radians(lat1), radians(lat2)
+    d_phi, d_lam = radians(lat2 - lat1), radians(lng2 - lng1)
+    a = sin(d_phi / 2) ** 2 + cos(phi1) * cos(phi2) * sin(d_lam / 2) ** 2
+    return 6371.0 * 2 * atan2(sqrt(a), sqrt(1 - a))
 
 
 def _share_dict(row: sqlite3.Row) -> dict:
@@ -235,7 +274,10 @@ def api_create_share():
         return jsonify(error=f"group '{group_code}' does not exist — create it first"), 400
 
     title = (payload.get("title") or "").strip()[:120] or None
-    expires_at = _expiry_to_timestamp(payload.get("expiry") or "never")
+    try:
+        expires_at = _expiry_to_timestamp(payload.get("expiry"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
     now = _now()
 
     if kind == "text":
@@ -253,11 +295,16 @@ def api_create_share():
         if lat is None or lng is None:
             return jsonify(error="valid 'lat' (-90..90) and 'lng' (-180..180) are required"), 400
         place = (payload.get("place") or "").strip()[:120] or None
+        person = (payload.get("person") or "").strip()[:60] or None
+        visibility = (payload.get("visibility") or DEFAULT_VISIBILITY).strip().lower()
+        if visibility not in VISIBILITY_CHOICES:
+            return jsonify(error="'visibility' must be one of: public, private"), 400
         db.execute(
-            "INSERT INTO shares (code, kind, title, lat, lng, place,"
+            "INSERT INTO shares (code, kind, title, lat, lng, place, person, visibility,"
             " group_code, expires_at, created_at)"
-            " VALUES (?, 'location', ?, ?, ?, ?, ?, ?, ?)",
-            (_new_code("shares"), title, lat, lng, place, group_code, expires_at, now),
+            " VALUES (?, 'location', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (_new_code("shares"), title, lat, lng, place, person, visibility,
+             group_code, expires_at, now),
         )
     elif kind == "file":
         original = secure_filename(uploaded.filename) or "upload.bin"
@@ -318,6 +365,44 @@ def api_delete_share(code):
     return jsonify(deleted=code)
 
 
+@app.get("/api/nearby")
+def api_nearby():
+    """People sharing their location publicly, sorted by distance from you.
+
+    Query params: lat, lng (required, validated) and radius_km (1..50,
+    default 5). Only location shares with visibility='public' are listed —
+    private ones stay reachable through their link alone.
+    """
+    lat = _parse_coord(request.args.get("lat"), -90.0, 90.0)
+    lng = _parse_coord(request.args.get("lng"), -180.0, 180.0)
+    if lat is None or lng is None:
+        return jsonify(error="valid 'lat' (-90..90) and 'lng' (-180..180) query params are required"), 400
+    try:
+        radius_km = float(request.args.get("radius_km", NEARBY_DEFAULT_RADIUS_KM))
+    except (TypeError, ValueError):
+        radius_km = -1.0
+    if not (1 <= radius_km <= NEARBY_MAX_RADIUS_KM):
+        return jsonify(error=f"'radius_km' must be between 1 and {NEARBY_MAX_RADIUS_KM:.0f}"), 400
+
+    db = get_db()
+    rows = db.execute(
+        "SELECT * FROM shares WHERE kind = 'location' AND visibility = 'public'"
+        " AND (expires_at IS NULL OR expires_at > ?) ORDER BY id DESC LIMIT 200",
+        (_now(),),
+    ).fetchall()
+
+    out = []
+    for r in rows:
+        d = _haversine_km(lat, lng, r["lat"], r["lng"])
+        if d > radius_km:
+            continue
+        item = _share_dict(r)
+        item["distance_km"] = round(d, 2)
+        out.append(item)
+    out.sort(key=lambda item: item["distance_km"])
+    return jsonify(out)
+
+
 @app.post("/api/groups")
 def api_create_group():
     payload = request.get_json(silent=True) or {}
@@ -368,6 +453,12 @@ def health():
 @app.get("/")
 def index():
     return render_template("index.html")
+
+
+@app.get("/nearby")
+def nearby_page():
+    """Search for people who share their location publicly around a point."""
+    return render_template("nearby.html")
 
 
 @app.get("/s/<code>")

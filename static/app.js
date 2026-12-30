@@ -68,6 +68,8 @@ async function onCreate(event) {
       body.lat = parseFloat($("#lat").value);
       body.lng = parseFloat($("#lng").value);
       body.place = $("#place").value.trim();
+      body.person = $("#person").value.trim();
+      body.visibility = $("#visibility").value;
       if (Number.isNaN(body.lat) || Number.isNaN(body.lng)) {
         return flash("Latitude and longitude are required 📍");
       }
@@ -234,6 +236,73 @@ if (copyTextBtn) {
     }
     flash("Text copied! 📋", true);
   });
+}
+
+/* ---------- people nearby (/nearby) ---------- */
+const nbFind = $("#nb-find");
+if (nbFind) {
+  const nbGeo = $("#nb-geo");
+  nbGeo.addEventListener("click", () => {
+    const status = $("#nb-geo-status");
+    if (!navigator.geolocation) {
+      status.textContent = "Geolocation is not supported in this browser.";
+      return;
+    }
+    status.textContent = "Locating…";
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        $("#nb-lat").value = pos.coords.latitude.toFixed(6);
+        $("#nb-lng").value = pos.coords.longitude.toFixed(6);
+        status.textContent =
+          `Got coordinates: ${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`;
+      },
+      (err) => {
+        status.textContent = "Could not get location: " + err.message;
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  });
+
+  nbFind.addEventListener("click", async () => {
+    const lat = parseFloat($("#nb-lat").value);
+    const lng = parseFloat($("#nb-lng").value);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      return flash("Enter (or grab) your latitude & longitude 📍");
+    }
+    const radius = $("#nb-radius").value;
+    const res = await fetch(`/api/nearby?lat=${lat}&lng=${lng}&radius_km=${radius}`);
+    const data = await res.json();
+    if (!res.ok) return flash(data.error || "Could not search nearby");
+    renderNearby(Array.isArray(data) ? data : []);
+  });
+
+  ["#nb-lat", "#nb-lng"].forEach((sel) => {
+    const input = $(sel);
+    if (input) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") nbFind.click();
+      });
+    }
+  });
+}
+
+function renderNearby(items) {
+  const box = $("#nb-results");
+  const ul = $("#nb-list");
+  if (!box || !ul) return;
+  box.classList.remove("hidden");
+  $("#nb-empty").style.display = items.length ? "none" : "block";
+  $("#nb-summary").textContent =
+    items.length ? `🧭 ${items.length} ${items.length === 1 ? "person" : "people"} nearby` : "🧭 Nobody found";
+  ul.innerHTML = "";
+  for (const s of items) {
+    const li = document.createElement("li");
+    li.innerHTML =
+      `<span class="badge location">📍 ${escapeHtml(s.person || "Someone")}</span>` +
+      `<a href="/s/${s.code}">${escapeHtml(s.place || "Shared location")}</a>` +
+      `<span class="muted small">${s.distance_km} km away · ${s.expiry_human}</span>`;
+    ul.appendChild(li);
+  }
 }
 
 /* ---------- boot ---------- */
