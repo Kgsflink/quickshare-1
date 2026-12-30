@@ -4,7 +4,8 @@ A single-file Flask application that demonstrates every sharing mechanism:
 
 * Text shares      — paste text, get a short link (/s/<code>)
 * File shares      — upload a file (up to 16 MB), get a download link
-* Location shares  — share coordinates, view them on an embedded map
+* Location shares  — share coordinates (optionally with a file attachment)
+                     and view them on an embedded map
 * Nearby people    — public location shares are discoverable by distance (/nearby)
 * QR codes         — every link gets a scannable QR code (/qr/<code>.png)
 * Groups           — bundle shares under a group code (/g/<code>)
@@ -313,16 +314,18 @@ def _housekeeping():
 def api_create_share():
     """Create a share.
 
-    Accepts JSON ({"kind": "text"|"location", ...}) or multipart form data
-    (with a "file" field) for file uploads.
+    Accepts JSON ({"kind": "text"|"location", ...}) or multipart form data.
+    In multipart requests a "file" field uploads the bytes and "kind" picks
+    the share type: "file" (the historical default), "location" (valid
+    lat/lng required — the file becomes an attachment shown next to the map),
+    or "text". A location share without a file works through either format.
     """
     db = get_db()
 
     if request.content_type and request.content_type.startswith("multipart/"):
         payload, uploaded = request.form, request.files.get("file")
-        kind = "file"
-        if uploaded is None or not uploaded.filename:
-            return jsonify(error="multipart requests must include a 'file' field"), 400
+        # no kind given? multipart has always meant a plain file share
+        kind = (payload.get("kind") or "").strip().lower() or "file"
     else:
         payload = request.get_json(silent=True) or {}
         kind = (payload.get("kind") or "").strip().lower()
@@ -360,14 +363,27 @@ def api_create_share():
         visibility = (payload.get("visibility") or DEFAULT_VISIBILITY).strip().lower()
         if visibility not in VISIBILITY_CHOICES:
             return jsonify(error="'visibility' must be one of: public, private"), 400
+        code = _new_code("shares")
+        # optional attachment: a photo or document pinned to this location,
+        # downloadable from the share page next to the map
+        file_name = file_path = file_size = mime = None
+        if uploaded is not None and uploaded.filename:
+            file_name = secure_filename(uploaded.filename) or "upload.bin"
+            os.makedirs(UPLOAD_DIR, exist_ok=True)
+            file_path = os.path.join(UPLOAD_DIR, f"{code}_{file_name}")
+            uploaded.save(file_path)
+            file_size = os.path.getsize(file_path)
+            mime = uploaded.mimetype or "application/octet-stream"
         db.execute(
             "INSERT INTO shares (code, kind, title, lat, lng, place, person, visibility,"
-            " group_code, expires_at, created_at)"
-            " VALUES (?, 'location', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (_new_code("shares"), title, lat, lng, place, person, visibility,
-             group_code, expires_at, now),
+            " file_name, file_path, file_size, mime, group_code, expires_at, created_at)"
+            " VALUES (?, 'location', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (code, title, lat, lng, place, person, visibility,
+             file_name, file_path, file_size, mime, group_code, expires_at, now),
         )
     elif kind == "file":
+        if uploaded is None or not uploaded.filename:
+            return jsonify(error="multipart requests must include a 'file' field"), 400
         original = secure_filename(uploaded.filename) or "upload.bin"
         code = _new_code("shares")
         os.makedirs(UPLOAD_DIR, exist_ok=True)
@@ -557,8 +573,9 @@ def view_share(code):
 
 @app.get("/s/<code>/download")
 def download_share(code):
+    """Download a file share — or the attachment of a location share."""
     row = get_db().execute("SELECT * FROM shares WHERE code = ?", (code,)).fetchone()
-    if row is None or row["kind"] != "file":
+    if row is None or not row["file_path"]:
         abort(404)
     directory, stored = os.path.split(row["file_path"])
     return send_from_directory(
