@@ -8,6 +8,7 @@ import sqlite3
 
 import pytest
 
+import app as app_module
 from app import DB_PATH, app
 
 
@@ -255,3 +256,56 @@ def test_recent_listing(client):
     items = client.get("/api/shares").get_json()
     contents = [i["content"] for i in items if i["kind"] == "text"]
     assert "item one" in contents and "item two" in contents
+
+
+# ---------------------------------------------------------------- network-friendly URLs
+def test_urls_follow_the_host_the_client_used(client, monkeypatch):
+    """QR codes must not embed a hardcoded localhost — that only works on
+    the machine running the server. Browsing via a LAN IP has to produce
+    LAN-IP links so scanning the QR from another device opens it."""
+    monkeypatch.setattr(app_module, "BASE_URL", None)
+    r = client.post(
+        "/api/shares",
+        json={"kind": "text", "content": "lan test"},
+        headers={"Host": "192.168.1.5:5000"},
+    )
+    body = r.get_json()
+    assert body["url"] == f"http://192.168.1.5:5000/s/{body['code']}"
+    assert body["qr_url"] == f"http://192.168.1.5:5000/qr/{body['code']}.png"
+
+    # QR endpoint + share page use the same host
+    assert client.get(f"/qr/{body['code']}.png", headers={"Host": "192.168.1.5:5000"}).status_code == 200
+    page = client.get(f"/s/{body['code']}", headers={"Host": "192.168.1.5:5000"})
+    assert b"http://192.168.1.5:5000/s/" in page.data
+
+
+def test_fixed_base_url_env_wins(client, monkeypatch):
+    monkeypatch.setattr(app_module, "BASE_URL", "https://qs.example.com")
+    body = _text(client).get_json()
+    assert body["url"] == f"https://qs.example.com/s/{body['code']}"
+    assert body["qr_url"].startswith("https://qs.example.com/qr/")
+
+
+def test_forwarded_headers_respected(client, monkeypatch):
+    monkeypatch.setattr(app_module, "BASE_URL", None)
+    r = client.post(
+        "/api/shares",
+        json={"kind": "text", "content": "proxy"},
+        headers={"X-Forwarded-Proto": "https", "X-Forwarded-Host": "share.example.com"},
+    )
+    body = r.get_json()
+    assert body["url"] == f"https://share.example.com/s/{body['code']}"
+
+
+def test_request_base_url_resolution(monkeypatch):
+    monkeypatch.setattr(app_module, "BASE_URL", None)
+    with app_module.app.test_request_context("/", base_url="http://10.1.2.3:9000"):
+        assert app_module._request_base_url() == "http://10.1.2.3:9000"
+    with app_module.app.test_request_context("/"):
+        assert app_module._request_base_url() == "http://localhost"
+
+
+def test_health_lists_reachable_urls(client):
+    urls = client.get("/health").get_json()["urls"]
+    assert f"http://127.0.0.1:{app_module.PORT}" in urls
+    assert all(u.startswith("http://") for u in urls)
