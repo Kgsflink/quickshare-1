@@ -56,31 +56,47 @@ async function onCreate(event) {
     body.append("expiry", expiry);
     if (group) body.append("group_code", group);
     if (title) body.append("title", title);
+  } else if (kind === "location") {
+    const lat = parseFloat($("#lat").value);
+    const lng = parseFloat($("#lng").value);
+    if (Number.isNaN(lat) || Number.isNaN(lng)) {
+      return flash("Latitude and longitude are required 📍");
+    }
+    const place = $("#place").value.trim();
+    const person = $("#person").value.trim();
+    const locFile = $("#loc-file") && $("#loc-file").files[0];
+    if (locFile) {
+      // location + file attachment travels as multipart form data
+      body = new FormData();
+      body.append("kind", "location");
+      body.append("lat", lat);
+      body.append("lng", lng);
+      if (place) body.append("place", place);
+      if (person) body.append("person", person);
+      body.append("visibility", $("#visibility").value);
+      body.append("expiry", expiry);
+      if (group) body.append("group_code", group);
+      if (title) body.append("title", title);
+      body.append("file", locFile);
+    } else {
+      body = { kind, expiry, lat, lng, place, person, visibility: $("#visibility").value };
+      if (group) body.group_code = group;
+      if (title) body.title = title;
+      headers = { "Content-Type": "application/json" };
+    }
   } else {
     body = { kind, expiry };
     if (group) body.group_code = group;
     if (title) body.title = title;
-    if (kind === "text") {
-      body.content = $("#content").value;
-      if (!body.content.trim()) return flash("Write something to share ✍️");
-      headers = { "Content-Type": "application/json" };
-    } else {
-      body.lat = parseFloat($("#lat").value);
-      body.lng = parseFloat($("#lng").value);
-      body.place = $("#place").value.trim();
-      body.person = $("#person").value.trim();
-      body.visibility = $("#visibility").value;
-      if (Number.isNaN(body.lat) || Number.isNaN(body.lng)) {
-        return flash("Latitude and longitude are required 📍");
-      }
-      headers = { "Content-Type": "application/json" };
-    }
+    body.content = $("#content").value;
+    if (!body.content.trim()) return flash("Write something to share ✍️");
+    headers = { "Content-Type": "application/json" };
   }
 
   const res = await fetch("/api/shares", {
     method: "POST",
     headers,
-    body: kind === "file" ? body : JSON.stringify(body),
+    body: body instanceof FormData ? body : JSON.stringify(body),
   });
   const data = await res.json();
   if (!res.ok) return flash(data.error || "Something went wrong");
@@ -299,7 +315,7 @@ function renderNearby(items) {
     const li = document.createElement("li");
     li.innerHTML =
       `<span class="badge location">📍 ${escapeHtml(s.person || "Someone")}</span>` +
-      `<a href="/s/${s.code}">${escapeHtml(s.place || "Shared location")}</a>` +
+      `<a href="/s/${s.code}">${escapeHtml(s.place || "Shared location")}${s.file_name ? " 📎" : ""}</a>` +
       `<span class="muted small">${s.distance_km} km away · ${s.expiry_human}</span>`;
     ul.appendChild(li);
   }

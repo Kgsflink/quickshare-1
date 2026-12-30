@@ -39,6 +39,15 @@
         <span class="badge private">🔒 private — link only</span>
       {% endif %}
     </p>
+    {% if share.file_name %}
+    <div class="file-box">
+      <div>
+        <p class="file-name">📎 {{ share.file_name }}</p>
+        <p class="muted small">{{ '%.1f'|format(share.file_size / 1024) }} KB · {{ share.mime or 'application/octet-stream' }}</p>
+      </div>
+      <a class="button primary dl" href="{{ url_for('download_share', code=share.code) }}">⬇ Download attachment</a>
+    </div>
+    {% endif %}
     <div class="map-wrap">
       <iframe title="Map of the shared location" src="{{ osm_embed }}" loading="lazy"></iframe>
     </div>

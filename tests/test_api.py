@@ -155,6 +155,80 @@ def test_invalid_visibility_rejected(client):
     assert _loc(client, 12.9716, 77.5946, visibility="friends").status_code == 400
 
 
+# ---------------------------------------------------------------- location + file
+def test_location_share_with_file_attachment(client):
+    """A location share can carry a file — the "share files by location" flow."""
+    r = client.post(
+        "/api/shares",
+        data={
+            "kind": "location", "lat": "12.9716", "lng": "77.5946",
+            "place": "Cubbon Park", "person": "Akash", "visibility": "public",
+            "file": (io.BytesIO(b"meeting-point-photo"), "pin.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 201
+    body = r.get_json()
+    assert body["kind"] == "location"
+    assert body["lat"] == 12.9716 and body["lng"] == 77.5946
+    assert body["place"] == "Cubbon Park"
+    assert body["file_name"] == "pin.png"
+    assert body["file_size"] == len(b"meeting-point-photo")
+    assert "file_path" not in body  # server paths never leak
+
+    # the share page shows the map AND the attachment
+    page = client.get(f"/s/{body['code']}")
+    assert page.status_code == 200
+    assert b"openstreetmap.org/export/embed" in page.data
+    assert b"pin.png" in page.data
+    assert b"Download attachment" in page.data
+
+    # and the attachment downloads with the original file name
+    dl = client.get(f"/s/{body['code']}/download")
+    assert dl.status_code == 200
+    assert dl.data == b"meeting-point-photo"
+    assert "pin.png" in dl.headers["Content-Disposition"]
+
+
+def test_nearby_shows_location_attachments(client):
+    client.post(
+        "/api/shares",
+        data={
+            "kind": "location", "lat": "10", "lng": "10",
+            "person": "Akash", "visibility": "public",
+            "file": (io.BytesIO(b"venue-map"), "venue.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    items = client.get("/api/nearby?lat=10&lng=10&radius_km=5").get_json()
+    assert len(items) == 1
+    assert items[0]["file_name"] == "venue.png"
+    assert items[0]["kind"] == "location"
+
+
+def test_location_multipart_without_file_still_works(client):
+    r = client.post(
+        "/api/shares",
+        data={"kind": "location", "lat": "0", "lng": "0", "place": "Null Island"},
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 201
+    body = r.get_json()
+    assert body["kind"] == "location"
+    assert body["file_name"] is None
+
+
+def test_location_attachment_requires_valid_coords(client):
+    # bad coordinates are rejected BEFORE the file is stored — no orphans
+    r = client.post(
+        "/api/shares",
+        data={"kind": "location", "lat": "999", "lng": "0",
+              "file": (io.BytesIO(b"orphan?"), "x.bin")},
+        content_type="multipart/form-data",
+    )
+    assert r.status_code == 400
+
+
 # ---------------------------------------------------------------- groups
 def test_group_flow(client):
     g = client.post("/api/groups", json={"name": "Trip to Goa"}).get_json()

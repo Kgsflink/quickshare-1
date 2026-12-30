@@ -9,7 +9,7 @@ and a full JSON API.
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Flask](https://img.shields.io/badge/flask-3.x-green)
-![Tests](https://img.shields.io/badge/tests-30%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-34%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-yellow)
 
 ---
@@ -34,6 +34,7 @@ and a full JSON API.
 | **Text shares** | `POST /api/shares` | Stored in SQLite, rendered fully escaped on `/s/<code>` (XSS-safe) |
 | **File shares** | multipart `POST /api/shares` | 16 MB cap (`MAX_CONTENT_LENGTH`), `secure_filename`, stored as `<code>_<name>`, streamed back via `send_from_directory` |
 | **Location shares** | `kind: "location"` | Latitude/longitude validated (−90…90 / −180…180), rendered on an **OpenStreetMap embed** (no API key needed) + Google Maps deep link |
+| **Location + file** | multipart `kind=location` + `file` | A location share can carry a **file attachment** (photo of the meeting point, venue map, doc) — the share page shows the map **and** a download box, and Nearby entries get a 📎 |
 | **Public / private locations** | `visibility` field | Every location share is `public` (listed on the Nearby page) or `private` (link-only, never listed). Private is the default |
 | **People nearby** | `/nearby`, `/api/nearby` | All *public* location shares within 1–50 km of you, sorted by haversine distance — with an optional display name (`person`) |
 | **Browser geolocation** | `static/app.js` | One-tap “Use my current location” fills lat/lng via `navigator.geolocation` |
@@ -95,6 +96,19 @@ curl -s -X POST http://localhost:5000/api/shares \
 
 `visibility` is `private` (default — link-only, never listed) or `public` (listed on the Nearby page until the share expires). `person` is an optional display name shown to people nearby.
 
+### Create a share — location **with a file attachment**
+```bash
+curl -s -X POST http://localhost:5000/api/shares \
+     -F kind=location -F lat=12.9716 -F lng=77.5946 -F place="Cubbon Park" \
+     -F person="Akash" -F visibility=public -F expiry=1h \
+     -F file=@meeting-point.jpg
+```
+
+The attachment (up to 16 MB, any type) appears next to the map on the share page with its own
+download button — perfect for “meet me here, here's what the place looks like” shares. It is
+deleted together with the share on expiry or deletion. (Multipart requests without a `kind`
+still mean a plain file share, as before.)
+
 ### 🧭 People nearby
 ```bash
 # everyone sharing a public location within 5 km of a point, nearest first
@@ -102,7 +116,7 @@ curl -s "http://localhost:5000/api/nearby?lat=12.9716&lng=77.5946&radius_km=5"
 # → [{ "code": "…", "person": "Akash", "place": "Cubbon Park", "distance_km": 0.42, … }]
 ```
 
-The `/nearby` page wraps the same call with geolocation + a radius picker. Private location shares are never listed — they open only through their own link.
+The `/nearby` page wraps the same call with geolocation + a radius picker. Private location shares are never listed — they open only through their own link. Entries carrying a file attachment show 📎 next to the place.
 
 ### Create a share — file
 ```bash
@@ -125,7 +139,7 @@ curl -s http://localhost:5000/api/shares?group=<code>  # shares filtered by grou
 | `GET` | `/api/nearby?lat&lng&radius_km` | public location shares near a point, sorted by distance |
 | `GET` | `/nearby` | People-nearby search page (HTML) |
 | `GET` | `/s/<code>` | share page (HTML) |
-| `GET` | `/s/<code>/download` | file download |
+| `GET` | `/s/<code>/download` | file download (file shares **and** location attachments) |
 | `GET` | `/g/<code>` | group page (HTML) |
 | `GET` | `/qr/<code>.png` | QR code PNG (share or group) |
 | `GET` | `/health` | health check + list of reachable URLs |
@@ -172,12 +186,13 @@ pytest -q
 ```
 
 ```
-..............................                                          [100%]
-30 passed in 0.88s
+..................................                                      [100%]
+34 passed in 0.84s
 ```
 
 Covers: text round-trips, location validation, QR output, group flows, file upload/download,
-expired-link cleanup, deletion, the recent-shares listing, nearby public/private filtering and
+location shares with file attachments (page, download, nearby listing), expired-link cleanup,
+deletion, the recent-shares listing, nearby public/private filtering and
 radius limits, rejection of the removed “never”/unknown expiry values, and request-host-derived
 URLs (LAN host, fixed `QUICKSHARE_BASE_URL`, forwarded headers).
 
