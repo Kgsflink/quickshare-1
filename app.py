@@ -10,11 +10,13 @@ A single-file Flask application that demonstrates every sharing mechanism:
 * Groups           — bundle shares under a group code (/g/<code>)
 * Expiring links   — 1 hour / 1 day / 1 week (no "never" — every share expires)
 * View counters    — every visit to a share page is counted
+* Network URLs     — links & QR codes use the host you browsed from, so a QR
+                     scanned from another device on your Wi-Fi actually opens
 * JSON API         — everything the UI does is also available via /api/*
 
 Run:
     pip install -r requirements.txt
-    python app.py            # then open http://localhost:5000
+    python app.py            # prints the LAN URLs — open one on your phone
 """
 
 from __future__ import annotations
@@ -22,6 +24,7 @@ from __future__ import annotations
 import io
 import os
 import secrets
+import socket
 import sqlite3
 import string
 from datetime import datetime, timedelta, timezone
@@ -46,7 +49,13 @@ from werkzeug.utils import secure_filename
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("QUICKSHARE_DB", os.path.join(BASE_DIR, "quickshare.db"))
 UPLOAD_DIR = os.environ.get("QUICKSHARE_UPLOADS", os.path.join(BASE_DIR, "uploads"))
-BASE_URL = os.environ.get("QUICKSHARE_BASE_URL", "http://localhost:5000")
+# Fixed public base URL for links & QR codes (e.g. "https://qs.example.com").
+# UNSET (the default) = derive it from each request's host, so links/QR codes
+# carry whatever host you browsed with — localhost, a LAN IP or a domain —
+# and a QR scanned from another device on the same network actually opens.
+BASE_URL = os.environ.get("QUICKSHARE_BASE_URL") or None
+HOST = os.environ.get("QUICKSHARE_HOST", "0.0.0.0")  # listen on all interfaces
+PORT = int(os.environ.get("PORT", 5000))
 MAX_FILE_SIZE = 16 * 1024 * 1024  # 16 MB
 
 ALPHABET = string.ascii_uppercase + string.digits  # uppercase only: easy to read aloud
@@ -194,8 +203,9 @@ def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
 def _share_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
     d.pop("file_path", None)  # never expose server-side paths through the API
-    d["url"] = f"{BASE_URL}/s/{row['code']}"
-    d["qr_url"] = f"{BASE_URL}/qr/{row['code']}.png"
+    base = _request_base_url()
+    d["url"] = f"{base}/s/{row['code']}"
+    d["qr_url"] = f"{base}/qr/{row['code']}.png"
     exp = row["expires_at"]
     d["expiry_human"] = "never expires" if not exp else f"expires {exp[:16].replace('T', ' ')} UTC"
     return d
@@ -203,9 +213,60 @@ def _share_dict(row: sqlite3.Row) -> dict:
 
 def _group_dict(row: sqlite3.Row) -> dict:
     d = dict(row)
-    d["url"] = f"{BASE_URL}/g/{row['code']}"
-    d["qr_url"] = f"{BASE_URL}/qr/{row['code']}.png"
+    base = _request_base_url()
+    d["url"] = f"{base}/g/{row['code']}"
+    d["qr_url"] = f"{base}/qr/{row['code']}.png"
     return d
+
+
+def _request_base_url() -> str:
+    """Base URL for links & QR codes.
+
+    A fixed QUICKSHARE_BASE_URL wins (for known deployments). Otherwise the
+    URL is built from the host the client actually used, so a QR code
+    generated while browsing http://192.168.1.5:5000 embeds that LAN address
+    and opens correctly when scanned from another device on the same
+    network. X-Forwarded-Proto/Host are honoured for reverse proxies.
+    """
+    if BASE_URL:
+        return BASE_URL
+    scheme = (request.headers.get("X-Forwarded-Proto") or request.scheme).split(",")[0].strip()
+    host = (request.headers.get("X-Forwarded-Host") or request.host).split(",")[0].strip()
+    return f"{scheme}://{host}"
+
+
+def _lan_ips() -> list[str]:
+    """Best-effort LAN IPv4 addresses of this machine, for the startup banner."""
+    ips: set[str] = set()
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.connect(("8.8.8.8", 80))  # UDP connect — no packet is sent
+            ip = s.getsockname()[0]
+            if not ip.startswith(("127.", "169.254.")):
+                ips.add(ip)
+        finally:
+            s.close()
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if not ip.startswith(("127.", "169.254.")):
+                ips.add(ip)
+    except (socket.gaierror, OSError):
+        pass
+    return sorted(ips)
+
+
+_LAN_IP_CACHE: list[str] | None = None
+
+
+def _lan_ips_cached() -> list[str]:
+    global _LAN_IP_CACHE
+    if _LAN_IP_CACHE is None:
+        _LAN_IP_CACHE = _lan_ips()
+    return _LAN_IP_CACHE
 
 
 def _qr_png(data: str) -> bytes:
@@ -444,7 +505,8 @@ def api_group_detail(code):
 
 @app.get("/health")
 def health():
-    return jsonify(status="ok", time=_now())
+    urls = [f"http://127.0.0.1:{PORT}", *(f"http://{ip}:{PORT}" for ip in _lan_ips_cached())]
+    return jsonify(status="ok", time=_now(), urls=urls)
 
 
 # ---------------------------------------------------------------------------
@@ -475,7 +537,7 @@ def view_share(code):
 
     ctx = {
         "share": share,
-        "share_url": f"{BASE_URL}/s/{code}",
+        "share_url": f"{_request_base_url()}/s/{code}",
         "default_title": KIND_TITLES[share["kind"]],
     }
     if share["kind"] == "location":
@@ -520,18 +582,24 @@ def view_group(code):
         "group.html",
         group=dict(grp),
         shares=[dict(s) for s in shares],
-        group_url=f"{BASE_URL}/g/{code}",
+        group_url=f"{_request_base_url()}/g/{code}",
     )
 
 
 @app.get("/qr/<code>.png")
 def qr(code):
-    """QR code for a share or a group URL, generated on the fly."""
+    """QR code for a share or a group URL, generated on the fly.
+
+    The QR embeds the host the client is browsing from (unless
+    QUICKSHARE_BASE_URL pins a fixed one), so scanning it from another
+    device on the same network opens the share there.
+    """
     db = get_db()
+    base = _request_base_url()
     if db.execute("SELECT 1 FROM shares WHERE code = ?", (code,)).fetchone():
-        target = f"{BASE_URL}/s/{code}"
+        target = f"{base}/s/{code}"
     elif db.execute("SELECT 1 FROM groups WHERE code = ?", (code,)).fetchone():
-        target = f"{BASE_URL}/g/{code}"
+        target = f"{base}/g/{code}"
     else:
         abort(404)
     resp = send_file(io.BytesIO(_qr_png(target)), mimetype="image/png")
@@ -549,9 +617,18 @@ def not_found(_e):
 init_db()
 
 if __name__ == "__main__":
+    print(f"⚡ QuickShare v1.1 — listening on port {PORT} ({HOST})")
+    print(f"   this machine  → http://127.0.0.1:{PORT}")
+    lan_ips = _lan_ips()
+    for ip in lan_ips:
+        print(f"   same Wi-Fi/LAN → http://{ip}:{PORT}   ← open this on your phone")
+    if not lan_ips:
+        print("   (no LAN address detected — set QUICKSHARE_BASE_URL to your public URL)")
+    if HOST != "127.0.0.1":
+        print("   links & QR codes follow the host you browse from, so they work across devices")
     app.run(
-        host="127.0.0.1",
-        port=int(os.environ.get("PORT", 5000)),
+        host=HOST,
+        port=PORT,
         debug=False,
         threaded=True,
     )

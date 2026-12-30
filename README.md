@@ -9,7 +9,7 @@ and a full JSON API.
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-blue)
 ![Flask](https://img.shields.io/badge/flask-3.x-green)
-![Tests](https://img.shields.io/badge/tests-25%20passed-brightgreen)
+![Tests](https://img.shields.io/badge/tests-30%20passed-brightgreen)
 ![License](https://img.shields.io/badge/license-MIT-yellow)
 
 ---
@@ -37,6 +37,7 @@ and a full JSON API.
 | **Public / private locations** | `visibility` field | Every location share is `public` (listed on the Nearby page) or `private` (link-only, never listed). Private is the default |
 | **People nearby** | `/nearby`, `/api/nearby` | All *public* location shares within 1–50 km of you, sorted by haversine distance — with an optional display name (`person`) |
 | **Browser geolocation** | `static/app.js` | One-tap “Use my current location” fills lat/lng via `navigator.geolocation` |
+| **Network-friendly URLs** | `_request_base_url()` in `app.py` | Links & QR codes are built from the host you browsed with (localhost, LAN IP, domain — `X-Forwarded-*` honoured) instead of a hardcoded `localhost`, so a QR scanned from another device on the same Wi-Fi opens correctly; the server listens on all interfaces and prints its LAN URLs at startup |
 | **QR codes** | `GET /qr/<code>.png` | Generated on the fly with `qrcode` — works for both shares **and** groups |
 | **Groups** | `/api/groups`, `/g/<code>` | Create a group → get a code → attach any share via `group_code` → group page lists everything |
 | **Expiring links** | `expiry` field + `purge_expired()` | 1 hour / 1 day / 1 week — **no “never” option**: every share expires (max 1 week), and unknown expiry values are rejected. Expired shares **and their uploaded files** are deleted automatically on every request |
@@ -50,8 +51,23 @@ git clone https://github.com/akashkushwaha921/quickshare.git
 cd quickshare
 pip install -r requirements.txt
 python app.py
-# open http://localhost:5000
+# the banner prints every URL the app is reachable at —
+# open one of the "same Wi-Fi/LAN" ones on your phone
 ```
+
+## 📱 Scanning the QR from another device (same Wi-Fi)
+
+A QR code that encodes `http://localhost:5000/...` only works on the machine running the
+server — on a phone, `localhost` means *the phone*. QuickShare fixes this on both ends:
+
+* the server **listens on all interfaces** (`0.0.0.0`; set `QUICKSHARE_HOST=127.0.0.1` to keep it local-only);
+* links & QR codes embed **the host you browsed from**, not a hardcoded localhost.
+
+So: run `python app.py`, open the printed LAN URL (e.g. `http://192.168.1.5:5000`) on your
+laptop, create a share — the QR now encodes `http://192.168.1.5:5000/s/<code>` and scanning
+it from any device on the same network opens the share there. `GET /health` returns the
+same list of reachable URLs as JSON. Behind a reverse proxy or tunnel? `X-Forwarded-Proto`
+/ `X-Forwarded-Host` are honoured, or pin a fixed URL with `QUICKSHARE_BASE_URL`.
 
 ## 🖥️ API reference
 
@@ -112,7 +128,7 @@ curl -s http://localhost:5000/api/shares?group=<code>  # shares filtered by grou
 | `GET` | `/s/<code>/download` | file download |
 | `GET` | `/g/<code>` | group page (HTML) |
 | `GET` | `/qr/<code>.png` | QR code PNG (share or group) |
-| `GET` | `/health` | health check |
+| `GET` | `/health` | health check + list of reachable URLs |
 
 ## ⚙️ Configuration
 
@@ -120,7 +136,8 @@ curl -s http://localhost:5000/api/shares?group=<code>  # shares filtered by grou
 |---|---|---|
 | `QUICKSHARE_DB` | `./quickshare.db` | SQLite database path |
 | `QUICKSHARE_UPLOADS` | `./uploads` | Uploaded file storage |
-| `QUICKSHARE_BASE_URL` | `http://localhost:5000` | Public base URL used in links & QR codes |
+| `QUICKSHARE_BASE_URL` | *unset* | Pin a fixed public base URL for links & QR codes (e.g. `https://qs.example.com`). Unset = derive it from each request's host, so QR codes work across your LAN |
+| `QUICKSHARE_HOST` | `0.0.0.0` | Network interface to bind (`127.0.0.1` = local-only) |
 | `PORT` | `5000` | HTTP port |
 
 ## 🗂️ Project structure
@@ -155,13 +172,14 @@ pytest -q
 ```
 
 ```
-.........................                                                 [100%]
-25 passed in 0.77s
+..............................                                          [100%]
+30 passed in 0.88s
 ```
 
 Covers: text round-trips, location validation, QR output, group flows, file upload/download,
 expired-link cleanup, deletion, the recent-shares listing, nearby public/private filtering and
-radius limits, and rejection of the removed “never”/unknown expiry values.
+radius limits, rejection of the removed “never”/unknown expiry values, and request-host-derived
+URLs (LAN host, fixed `QUICKSHARE_BASE_URL`, forwarded headers).
 
 ## 📸 Regenerating the screenshots
 
@@ -175,6 +193,9 @@ python scripts/screenshot.py     # writes screenshots/*.png
 
 * This is a **demo project**: share codes are capability tokens — anyone with the code can open the share.
   Add authentication and rate limiting before running it publicly.
+* The server listens on **all interfaces** by default (that is what makes scanned QR codes work
+  from phones on your Wi-Fi). Anyone on the same network can reach it — set
+  `QUICKSHARE_HOST=127.0.0.1` if you only want local access.
 * Expired shares are purged lazily (on the next request after expiry) together with their uploaded files.
 * There is **no unlimited lifetime**: every new share expires (1 hour / 1 day / 1 week). Databases created
   before this change keep their old permanent rows, but no new ones can be created.
