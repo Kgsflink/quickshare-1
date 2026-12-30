@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+
+{% block title %}{{ group.name }}{% endblock %}
+
+{% block content %}
+<div class="panel">
+  <div class="share-head">
+    <span class="badge group">group</span>
+    <h1>{{ group.name }}</h1>
+    <p class="muted small">
+      code <code>{{ group.code }}</code> ·
+      created {{ group.created_at[:16].replace('T', ' ') }} UTC ·
+      {{ shares|length }} share{{ 's' if shares|length != 1 }}
+    </p>
+  </div>
+  <div class="qr-box">
+    <img src="/qr/{{ group.code }}.png" width="130" height="130" alt="QR code for this group">
+    <div>
+      <p><b>Scan to open this group</b></p>
+      <p><code class="breakable">{{ group_url }}</code></p>
+    </div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Shares in this group</h2>
+  {% if shares %}
+    <ul class="recent">
+      {% for s in shares %}
+      <li>
+        <span class="badge {{ s.kind }}">{{ s.kind }}</span>
+        <a href="/s/{{ s.code }}">{{ s.title or s.code }}</a>
+        <span class="muted small">{{ s.views }} views{% if s.expires_at %} · expires {{ s.expires_at[:16].replace('T', ' ') }} UTC{% endif %}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="muted">Nothing shared here yet — create a share on the
+      <a href="/">home page</a> and enter group code <code>{{ group.code }}</code>.</p>
+  {% endif %}
+</div>
+{% endblock %}

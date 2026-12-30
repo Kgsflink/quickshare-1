@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+
+{% block title %}{{ share.title or share.code }}{% endblock %}
+
+{% block content %}
+<div class="panel share-page">
+  <div class="share-head">
+    <span class="badge {{ share.kind }}">{{ share.kind }}</span>
+    <h1>{{ share.title or default_title }}</h1>
+    <p class="muted small">
+      code <code>{{ share.code }}</code> · 👁 {{ share.views }} views ·
+      shared {{ share.created_at[:16].replace('T', ' ') }} UTC ·
+      {% if share.expires_at %}expires {{ share.expires_at[:16].replace('T', ' ') }} UTC{% else %}never expires{% endif %}
+      {% if share.group_code %} · group <a href="/g/{{ share.group_code }}">{{ share.group_code }}</a>{% endif %}
+    </p>
+  </div>
+
+  {% if share.kind == 'text' %}
+    <pre class="share-text">{{ share.content }}</pre>
+    <button class="ghost" id="copy-text">📋 Copy text</button>
+
+  {% elif share.kind == 'file' %}
+    <div class="file-box">
+      <div>
+        <p class="file-name">📄 {{ share.file_name }}</p>
+        <p class="muted small">{{ '%.1f'|format(share.file_size / 1024) }} KB · {{ share.mime or 'application/octet-stream' }}</p>
+      </div>
+      <a class="button primary dl" href="{{ url_for('download_share', code=share.code) }}">⬇ Download</a>
+    </div>
+
+  {% else %}
+    <p class="place-line">📍 <b>{{ share.place or 'Shared location' }}</b> ·
+      <code>{{ '%.5f'|format(share.lat) }}, {{ '%.5f'|format(share.lng) }}</code></p>
+    <div class="map-wrap">
+      <iframe title="Map of the shared location" src="{{ osm_embed }}" loading="lazy"></iframe>
+    </div>
+    <p class="map-links">
+      <a href="{{ gmaps }}" target="_blank" rel="noopener">Open in Google Maps ↗</a>
+      <a href="{{ osm_link }}" target="_blank" rel="noopener">Open in OpenStreetMap ↗</a>
+    </p>
+  {% endif %}
+
+  <div class="qr-box">
+    <img src="/qr/{{ share.code }}.png" width="140" height="140" alt="QR code">
+    <div>
+      <p><b>Scan to open</b></p>
+      <p><code class="breakable">{{ share_url }}</code></p>
+    </div>
+  </div>
+
+  <p class="muted small back-line"><a href="/">← Create another share</a></p>
+</div>
+{% endblock %}
