@@ -11,13 +11,16 @@
   <div class="wrap">
     <nav class="top">
       <a class="logo" href="{{ url_for('index') }}">⚡ Quick<span>Share</span></a>
-      <span class="muted small">text · files · locations · QR · groups</span>
+      <div class="nav-links">
+        <span class="muted small">text · files · locations · nearby · QR · groups</span>
+        <a class="ghost narrow" href="{{ url_for('nearby_page') }}">🧭 People nearby</a>
+      </div>
     </nav>
 
     {% block content %}{% endblock %}
 
     <footer>
-      QuickShare — a tiny Flask demo ·
+      QuickShare — developed by <b>Akash Kushwaha</b> &amp; <b>Gopal</b> ·
       <a href="https://github.com/akashkushwaha921/quickshare" target="_blank" rel="noopener">GitHub ↗</a>
     </footer>
   </div>

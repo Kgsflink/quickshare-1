@@ -27,23 +27,32 @@
 
     <div class="tab-pane" id="pane-location">
       <input id="place" class="stack" placeholder="Label — e.g. Office, Meetup spot (optional)" maxlength="120">
+      <input id="person" class="stack" placeholder="Your name — shown to people nearby (optional)" maxlength="60">
       <div class="row">
         <input id="lat" type="number" step="any" min="-90" max="90" placeholder="Latitude −90 … 90">
         <input id="lng" type="number" step="any" min="-180" max="180" placeholder="Longitude −180 … 180">
       </div>
       <button type="button" id="geo-btn" class="ghost">📍 Use my current location</button>
       <p id="geo-status" class="muted small"></p>
+      <div class="row">
+        <select id="visibility" title="Who can discover this share in the Nearby list">
+          <option value="private" selected>🔒 Private — link only</option>
+          <option value="public">🌍 Public — listed in Nearby</option>
+        </select>
+      </div>
+      <p class="muted small">Public shares appear in <a href="/nearby">People nearby</a> until they
+        expire. Private ones open only through your link.</p>
     </div>
 
     <div class="row meta-row">
       <select id="expiry">
-        <option value="never">Never expires</option>
         <option value="1h">Expires in 1 hour</option>
-        <option value="1d">Expires in 1 day</option>
+        <option value="1d" selected>Expires in 1 day</option>
         <option value="1w">Expires in 1 week</option>
       </select>
       <input id="group-code" placeholder="Group code (optional)" maxlength="6" style="text-transform:uppercase">
     </div>
+    <p class="muted small">Every share expires — there is no unlimited lifetime. One week is the maximum.</p>
 
     <button id="create-btn" class="primary" type="submit">Create share link</button>
   </form>
